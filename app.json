@@ -1,0 +1,55 @@
+{
+  "expo": {
+    "name": "TMS Conferência",
+    "slug": "tms-conferencia",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon-square.png",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0a1929"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.tms.conferencia",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Permita o acesso à câmera para escanear códigos de barras.",
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon-square.png",
+        "backgroundColor": "#0a1929"
+      },
+      "versionCode": 1,
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
+      ],
+      "edgeToEdgeEnabled": true,
+      "predictiveBackGestureEnabled": false,
+      "package": "com.tms.conferencia"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permita o acesso à câmera para escanear códigos de barras."
+        }
+      ]
+    ],
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "f151fe43-0b21-4305-9be1-cad6fb50eedc"
+      }
+    },
+    "owner": "emanuelnm"
+  }
+}
