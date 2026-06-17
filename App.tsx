@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'; // v4
+import React, { useEffect, useRef, useState } from 'react';
 import {
     ActivityIndicator,
     Image,
@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Speech from 'expo-speech';
 
 const API_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'http://192.168.0.10:3000/api').replace(/\/$/, '');
 
@@ -30,6 +31,25 @@ type Resultado = {
     numeroNota: string;
 };
 
+type ItemLido = {
+    nota: string;
+    sequencia: number;
+    numeroManifesto: string;
+};
+
+type ManifestoInfo = {
+    numero: string;
+    qtdTotal: number;
+};
+
+function falar(msg: string) {
+    try {
+        Speech.speak(msg, { language: 'pt-BR', rate: 1.0 });
+    } catch {
+        // ignora se TTS não disponível
+    }
+}
+
 // ── App principal ─────────────────────────────────────────────────────────────
 export default function App() {
     const [token, setToken] = useState<string | null>(null);
@@ -38,17 +58,23 @@ export default function App() {
     // Busca
     const [termo, setTermo] = useState('');
     const [buscando, setBuscando] = useState(false);
-    const [resultados, setResultados] = useState<Resultado[]>([]);
     const [buscaErro, setBuscaErro] = useState('');
+
+    // Manifesto e lista acumulada
+    const [manifestoInfo, setManifestoInfo] = useState<ManifestoInfo | null>(null);
+    const [listaLida, setListaLida] = useState<ItemLido[]>([]);
 
     // Scanner
     const [scannerAtivo, setScannerAtivo] = useState(false);
     const [permission, requestPermission] = useCameraPermissions();
     const scannedRef = useRef(false);
 
+    const inputRef = useRef<TextInput>(null);
+
     useEffect(() => {
         autoLogin();
     }, []);
+
 
     async function autoLogin() {
         setInitLoading(true);
@@ -74,10 +100,18 @@ export default function App() {
 
     async function sair() {
         await AsyncStorage.removeItem('tms_conferencia_token');
-        setResultados([]);
+        setListaLida([]);
+        setManifestoInfo(null);
         setTermo('');
         setBuscaErro('');
-        autoLogin(); // reconecta automaticamente
+        autoLogin();
+    }
+
+    function limparConferencia() {
+        setListaLida([]);
+        setManifestoInfo(null);
+        setBuscaErro('');
+        setTermo('');
     }
 
     // ── Scanner ───────────────────────────────────────────────────────────────
@@ -111,23 +145,79 @@ export default function App() {
         if (!token) return;
         setBuscando(true);
         setBuscaErro('');
-        setResultados([]);
         try {
             const url = `${API_URL}/conferencia/buscar?termo=${encodeURIComponent(v)}&tipo=${tipo}`;
             const res = await fetchComTimeout(url, { headers: { Authorization: `Bearer ${token}` } }, 20000);
-            const data = (await res.json()) as { ok: boolean; resultados?: Resultado[]; error?: string };
+            const data = (await res.json()) as { ok: boolean; resultados?: Resultado[]; qtdManifesto?: number; error?: string };
+
             if (res.status === 401) { sair(); return; }
+
             if (!res.ok || !data.ok) {
-                setBuscaErro(data.error ?? 'Documento não encontrado na Roteirização.');
+                const msgErro = data.error ?? 'Documento não encontrado na Roteirização.';
+                setBuscaErro(msgErro);
+                if (tipo === 'chave_nfe') {
+                    falar('Código de barras não cadastrado');
+                } else {
+                    falar('Não cadastrado');
+                }
                 return;
             }
-            setResultados(data.resultados ?? []);
+
+            const resultados = data.resultados ?? [];
+            if (resultados.length === 0) {
+                setBuscaErro('Nenhum resultado encontrado.');
+                falar('Leitura errada');
+                return;
+            }
+
+            const r = resultados[0];
+            const nota = r.numeroNota || v;
+
+            // Verifica se é do manifesto correto
+            if (manifestoInfo && r.numeroManifesto !== manifestoInfo.numero) {
+                const msgManifesto = `Este Documento não Pertence ao Manifesto que você está lendo é do Manifesto ${r.numeroManifesto}`;
+                setBuscaErro(msgManifesto);
+                falar(`Este Documento não Pertence ao Manifesto. É do Manifesto ${r.numeroManifesto}`);
+                return;
+            }
+
+            // Verifica duplicata
+            const jaCadastrado = listaLida.some(item => item.nota === nota);
+            if (jaCadastrado) {
+                setBuscaErro(`Nota ${nota} já foi conferida neste manifesto.`);
+                falar('Nota já conferida');
+                return;
+            }
+
+            // Atualiza manifesto se necessário
+            if (!manifestoInfo || manifestoInfo.numero !== r.numeroManifesto) {
+                setManifestoInfo({ numero: r.numeroManifesto, qtdTotal: data.qtdManifesto ?? 0 });
+            } else if (data.qtdManifesto && data.qtdManifesto !== manifestoInfo.qtdTotal) {
+                setManifestoInfo(prev => prev ? { ...prev, qtdTotal: data.qtdManifesto! } : null);
+            }
+
+            // Adiciona à lista (mais recente no topo)
+            setListaLida(prev => [{ nota, sequencia: r.sequencia, numeroManifesto: r.numeroManifesto }, ...prev]);
+
+            // Fala a posição da rota em voz
+            falar(`Número da Rota ${r.sequencia}`);
+
         } catch {
-            setBuscaErro('Erro de conexão. Verifique se o servidor está acessível.');
+            const msg = 'Erro de conexão. Verifique se o servidor está acessível.';
+            setBuscaErro(msg);
+            falar('Erro de conexão');
         } finally {
             setBuscando(false);
         }
     }
+
+    // ── Computed ──────────────────────────────────────────────────────────────
+
+    const lidoCount = manifestoInfo
+        ? listaLida.filter(i => i.numeroManifesto === manifestoInfo.numero).length
+        : listaLida.length;
+
+    const aLerCount = manifestoInfo ? Math.max(0, manifestoInfo.qtdTotal - lidoCount) : 0;
 
     // ── Loading / sem token ───────────────────────────────────────────────────
 
@@ -211,6 +301,25 @@ export default function App() {
                 </TouchableOpacity>
             </View>
 
+            {/* Barra do manifesto */}
+            {manifestoInfo && (
+                <View style={styles.manifestoBar}>
+                    <Text style={styles.manifestoText}>
+                        <Text style={styles.manifestoLabel}>Manifesto : </Text>
+                        <Text style={styles.manifestoValor}>{manifestoInfo.numero}</Text>
+                        {'   '}
+                        <Text style={styles.manifestoLabel}>Qtde : </Text>
+                        <Text style={styles.manifestoValor}>{manifestoInfo.qtdTotal}</Text>
+                        {'   '}
+                        <Text style={styles.manifestoLabel}>A Ler : </Text>
+                        <Text style={[styles.manifestoValor, aLerCount > 0 && styles.manifestoALer]}>{aLerCount}</Text>
+                        {'   '}
+                        <Text style={styles.manifestoLabel}>Lido : </Text>
+                        <Text style={[styles.manifestoValor, styles.manifestoLido]}>{lidoCount}</Text>
+                    </Text>
+                </View>
+            )}
+
             <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
                 <ScrollView
                     style={{ flex: 1 }}
@@ -222,6 +331,7 @@ export default function App() {
                         <Text style={styles.fieldLabel}>Número Nota ou Minuta</Text>
                         <View style={styles.row}>
                             <TextInput
+                                ref={inputRef}
                                 style={[styles.input, { flex: 1 }]}
                                 value={termo}
                                 onChangeText={setTermo}
@@ -252,10 +362,17 @@ export default function App() {
                             <View style={styles.sepLine} />
                         </View>
 
-                        <TouchableOpacity style={styles.scanBtn} onPress={abrirScanner} activeOpacity={0.85}>
-                            <Text style={styles.scanBtnIcon}>📷</Text>
-                            <Text style={styles.scanBtnText}>Escanear Código de Barras</Text>
-                        </TouchableOpacity>
+                        <View style={styles.botoesRow}>
+                            <TouchableOpacity style={[styles.scanBtn, { flex: 1 }]} onPress={abrirScanner} activeOpacity={0.85}>
+                                <Text style={styles.scanBtnIcon}>📷</Text>
+                                <Text style={styles.scanBtnText}>Escanear Código</Text>
+                            </TouchableOpacity>
+                            {listaLida.length > 0 && (
+                                <TouchableOpacity style={styles.limparBtn} onPress={limparConferencia} activeOpacity={0.85}>
+                                    <Text style={styles.limparBtnText}>🗑 Limpar</Text>
+                                </TouchableOpacity>
+                            )}
+                        </View>
                     </View>
 
                     {/* Erro de busca */}
@@ -265,27 +382,22 @@ export default function App() {
                         </View>
                     ) : null}
 
-                    {/* Resultados */}
-                    {resultados.map((r, i) => (
-                        <View key={i} style={styles.resultCard}>
-                            <View style={styles.seqBadge}>
-                                <Text style={styles.seqLabel}>SEQUÊNCIA</Text>
-                                <Text style={styles.seqValue}>{r.sequencia - 1}</Text>
-                            </View>
-                            <View style={styles.resultBody}>
-                                <View style={styles.resultRow}>
-                                    <Text style={styles.rowLabel}>Nº Manifesto</Text>
-                                    <Text style={styles.rowValue}>{r.numeroManifesto}</Text>
-                                </View>
-                                <View style={styles.resultRow}>
-                                    <Text style={styles.rowLabel}>Nº Nota</Text>
-                                    <Text style={styles.rowValue}>{r.numeroNota}</Text>
-                                </View>
-                            </View>
+                    {/* Lista de itens lidos */}
+                    {listaLida.map((item, i) => (
+                        <View key={i} style={[styles.itemCard, i === 0 && styles.itemCardDestaque]}>
+                            <Text style={styles.itemText}>
+                                <Text style={styles.itemLabel}>Nota : </Text>
+                                <Text style={styles.itemValor}>{item.nota}</Text>
+                                {'   '}
+                                <Text style={styles.itemLabel}>Rota Posição : </Text>
+                                <Text style={styles.itemRota}>{item.sequencia}</Text>
+                            </Text>
                         </View>
                     ))}
 
-                    <Text style={styles.footer}>v1.0.0 · TMS Conferência · SplogSystem</Text>
+                    {listaLida.length > 0 && (
+                        <Text style={styles.footer}>v1.0.0 · TMS Conferência · SplogSystem</Text>
+                    )}
                 </ScrollView>
             </KeyboardAvoidingView>
         </SafeAreaView>
@@ -302,23 +414,11 @@ const BRAND   = '#0b7fcc';
 const styles = StyleSheet.create({
     root:   { flex: 1, backgroundColor: BG },
     center: { flex: 1, backgroundColor: BG, justifyContent: 'center', alignItems: 'center' },
-    inner:  { flex: 1, justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 16 },
 
-    watermark: {
-        position: 'absolute', width: '80%', height: '50%',
-        alignSelf: 'center', top: '22%', opacity: 0.035, tintColor: '#4fc3f7',
-    },
-
-    // Cabeçalho (login)
-    header:   { alignItems: 'center', marginBottom: 28 },
-    logo:     { width: 64, height: 64, marginBottom: 12, borderRadius: 16 },
-    title:    { fontSize: 20, fontWeight: '900', color: '#fff', letterSpacing: 2, textAlign: 'center' },
-    subtitle: { fontSize: 12, color: '#4fc3f7', letterSpacing: 3, marginTop: 4 },
-
-    // Top bar (tela principal)
+    // Top bar
     topBar: {
         flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-        backgroundColor: '#07182a', paddingHorizontal: 16, paddingVertical: 10,
+        backgroundColor: '#07182a', paddingHorizontal: 16, paddingVertical: 14,
         borderBottomWidth: 1, borderBottomColor: BORDER,
     },
     topBarLeft:  { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -327,9 +427,23 @@ const styles = StyleSheet.create({
     sairBtnWrap: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: BORDER },
     sairBtnText: { color: '#4fc3f7', fontSize: 12, fontWeight: '600' },
 
-    scrollContent: { padding: 16, paddingBottom: 40 },
+    // Barra do manifesto
+    manifestoBar: {
+        backgroundColor: '#071e36',
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        borderBottomWidth: 1,
+        borderBottomColor: BORDER,
+    },
+    manifestoText:  { fontSize: 14, fontFamily: 'sans-serif', flexWrap: 'wrap' },
+    manifestoLabel: { color: '#5a8ab0', fontSize: 14, fontFamily: 'sans-serif' },
+    manifestoValor: { color: '#ffffff', fontSize: 14, fontFamily: 'sans-serif', fontWeight: '700' },
+    manifestoALer:  { color: '#fbbf24' },
+    manifestoLido:  { color: '#4ade80' },
 
-    // Card
+    scrollContent: { padding: 16, paddingBottom: 80 },
+
+    // Card de busca
     card: {
         backgroundColor: CARD_BG, borderRadius: 20, padding: 20,
         borderWidth: 1, borderColor: BORDER,
@@ -351,6 +465,8 @@ const styles = StyleSheet.create({
     sepLine:   { flex: 1, height: 1, backgroundColor: BORDER },
     sepText:   { color: '#3a607e', marginHorizontal: 14, fontSize: 13, fontWeight: '600' },
 
+    botoesRow: { flexDirection: 'row', gap: 8, alignItems: 'stretch' },
+
     scanBtn: {
         backgroundColor: '#052e16', borderRadius: 14, paddingVertical: 16,
         flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10,
@@ -359,12 +475,12 @@ const styles = StyleSheet.create({
     scanBtnIcon: { fontSize: 22 },
     scanBtnText: { color: '#4ade80', fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
 
-    // Login
-    loginBtn: {
-        backgroundColor: BRAND, borderRadius: 14, height: 50,
-        justifyContent: 'center', alignItems: 'center', marginTop: 18,
+    limparBtn: {
+        backgroundColor: '#2d0a0a', borderRadius: 14, paddingHorizontal: 16,
+        flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+        borderWidth: 1.5, borderColor: '#7f1d1d',
     },
-    loginBtnText: { color: '#042032', fontWeight: '900', fontSize: 15, letterSpacing: 0.5 },
+    limparBtnText: { color: '#fca5a5', fontSize: 13, fontWeight: '700' },
 
     // Erro
     erroCard: {
@@ -373,26 +489,19 @@ const styles = StyleSheet.create({
     },
     erroText: { color: '#fca5a5', fontSize: 13, lineHeight: 18 },
 
-    // Card de resultado
-    resultCard: {
-        backgroundColor: CARD_BG, borderRadius: 16, marginBottom: 12,
-        borderWidth: 1, borderColor: BORDER, overflow: 'hidden',
+    // Item da lista lida
+    itemCard: {
+        backgroundColor: CARD_BG, borderRadius: 10, marginBottom: 6,
+        borderWidth: 1, borderColor: BORDER,
+        paddingHorizontal: 14, paddingVertical: 10,
     },
-    seqBadge: {
-        backgroundColor: '#0b3d6e', paddingHorizontal: 18, paddingVertical: 10,
-        flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-        borderBottomWidth: 1, borderBottomColor: BORDER,
+    itemCardDestaque: {
+        borderColor: '#0b7fcc', backgroundColor: '#0d2a40',
     },
-    seqLabel: { fontSize: 13, color: '#4fc3f7', fontWeight: '700', letterSpacing: 1.5 },
-    seqValue: { fontSize: 48, fontWeight: '900', color: '#fff' },
-
-    resultBody: { padding: 14 },
-    resultRow:  { marginBottom: 10 },
-    rowLabel:   { fontSize: 10, color: '#5a8ab0', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 2 },
-    rowValue:   { fontSize: 14, color: '#e2eaf2', fontWeight: '600' },
-
-    cidadeRow:     { flexDirection: 'row', marginBottom: 10 },
-    cidadeDivider: { width: 1, backgroundColor: BORDER, marginHorizontal: 10 },
+    itemText:  { fontFamily: 'sans-serif' },
+    itemLabel: { color: '#5a8ab0', fontSize: 14, fontFamily: 'sans-serif' },
+    itemValor: { color: '#ffffff', fontSize: 16, fontFamily: 'sans-serif', fontWeight: '700' },
+    itemRota:  { color: '#4fc3f7', fontSize: 20, fontFamily: 'sans-serif', fontWeight: '900' },
 
     // Scanner
     scanScreen:   { flex: 1, backgroundColor: '#000' },
